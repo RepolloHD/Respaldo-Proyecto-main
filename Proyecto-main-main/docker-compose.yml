@@ -1,0 +1,24 @@
+services:
+  ia_frontend:
+    container_name: ia_frontend
+    build: ./frontend
+    ports:
+      - "8080:80"
+    restart: unless-stopped
+
+  ia_backend:
+    container_name: ia_backend
+    build: ./backend
+    ports:
+      - "8081:8000"
+    environment:
+      - DJANGO_DEBUG=1
+      - DB_HOST=34.57.225.151
+      - DB_NAME=admin123
+      - DB_USER=admin123
+      - DB_PASSWORD=tuchangoGG123#
+      - DB_PORT=3306
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - GEMINI_MODEL=gemini-2.5-flash
+      - GEMINI_THINKING_BUDGET=0
+    restart: unless-stopped

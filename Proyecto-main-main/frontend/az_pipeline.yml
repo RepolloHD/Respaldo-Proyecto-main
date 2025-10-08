@@ -1,0 +1,122 @@
+# Azure DevOps pipeline para construir y desplegar el frontend (Vite + React)
+# Despliega automáticamente a Azure Static Web Apps usando un agente local
+# y una variable secreta de grupo con el token de despliegue.
+
+trigger:
+  branches:
+    include:
+      - main
+      - master
+
+pr:
+  branches:
+    include:
+      - main
+      - master
+
+name: Build-and-Deploy-Frontend
+
+jobs:
+- job: build_and_deploy_job
+  displayName: 'Build and Deploy Frontend'
+  # Se ejecuta en builds manuales, PRs o CI automáticas. 
+  # He simplificado la condición, pero la tuya era funcional.
+  condition: |
+    or(
+      eq(variables['Build.Reason'], 'Manual'), 
+      in(variables['Build.Reason'], 'PullRequest', 'IndividualCI')
+    )
+
+  pool:
+    name: 'Default'
+    # Esta demanda asegura que solo el agente con ese nombre ejecute el trabajo.
+    demands:
+      - Agent.Name -equals agentepipe
+
+  # Grupo de variables que contiene el token secreto
+  variables:
+    # Opcional: grupo de variables (quitAR o ajustar si no existe)
+    - group: azure-static-web-apps-green-forest-0a540d50f-variable-group
+
+  steps:
+    - checkout: self
+      submodules: true
+
+    # Instalar Node.js (versión LTS)
+    - task: NodeTool@0
+      displayName: 'Install Node.js'
+      inputs:
+        versionSpec: '18.x'
+
+    # Cachear dependencias npm
+    - task: Cache@2
+      displayName: 'Cache npm (node_modules)'
+      inputs:
+        key: 'npm | "$(Agent.OS)" | package-lock.json'
+        restoreKeys: |
+          npm | "$(Agent.OS)"
+        path: node_modules
+
+    # Instalar dependencias
+    - powershell: |
+        Write-Host "Using Node version:"; node --version
+        npm ci --no-audit --no-fund
+      displayName: 'Install npm dependencies'
+
+    # (Opcional) Lint - comentar si no se desea
+    - powershell: |
+        if (Test-Path package.json) {
+          if (Select-String -Path package.json -Pattern '"lint"') {
+            Write-Host "Running lint..."
+            npm run lint
+            $code = $LASTEXITCODE
+            if ($code -ne 0) {
+              Write-Warning "ESLint encontró problemas (exit code $code). El pipeline continúa."
+              exit 0
+            }
+          } else {
+            Write-Host "No lint script found."
+          }
+        } else { Write-Host "package.json no encontrado, skip lint" }
+      displayName: 'Lint (optional)'
+
+    # Compilar el frontend con Vite
+    - powershell: |
+        npm run build
+      displayName: 'Build frontend (Vite)'
+
+    # Debug token antes del deploy (no imprime valor, solo longitud)
+    - powershell: |
+        if (-not $env:AZURE_STATIC_WEB_APPS_DEPLOYMENT_TOKEN -and $env:AZURE_FALLBACK_SWA_TOKEN) { $env:AZURE_STATIC_WEB_APPS_DEPLOYMENT_TOKEN=$env:AZURE_FALLBACK_SWA_TOKEN }
+        if (-not $env:AZURE_STATIC_WEB_APPS_DEPLOYMENT_TOKEN) { Write-Error "Token no disponible"; exit 1 }
+        Write-Host "Token presente. Longitud segura: $($env:AZURE_STATIC_WEB_APPS_DEPLOYMENT_TOKEN.Length)"
+      displayName: 'Debug: verificar token presente'
+      env:
+        AZURE_STATIC_WEB_APPS_DEPLOYMENT_TOKEN: $(AZURE_STATIC_WEB_APPS_API_TOKEN_GREEN_FOREST_0A540D50F)
+        AZURE_FALLBACK_SWA_TOKEN: $(AZURE_STATIC_WEB_APPS_DEPLOYMENT_TOKEN)
+
+    # Saltar deploy en PRs (solo build) 
+    - powershell: |
+        Write-Host "Skip deploy en Pull Request"
+      displayName: 'Skip deploy (PR)'
+      condition: eq(variables['Build.Reason'], 'PullRequest')
+
+    # Desplegar a Azure Static Web Apps usando solo PowerShell + SWA CLI (sin service connection)
+    - powershell: |
+        Write-Host "== Deploy Azure Static Web App (swa CLI) =="
+        if (Get-Command swa -ErrorAction SilentlyContinue) {
+          Write-Host "SWA CLI ya instalado: $(swa --version)"
+        } else {
+          Write-Host "Instalando CLI..."; npm install -g @azure/static-web-apps-cli@1
+          Write-Host "Version SWA:"; swa --version
+        }
+        if (-not $env:AZURE_STATIC_WEB_APPS_DEPLOYMENT_TOKEN -and $env:AZURE_FALLBACK_SWA_TOKEN) { $env:AZURE_STATIC_WEB_APPS_DEPLOYMENT_TOKEN=$env:AZURE_FALLBACK_SWA_TOKEN }
+        if (-not $env:AZURE_STATIC_WEB_APPS_DEPLOYMENT_TOKEN) { Write-Error "No hay token"; exit 1 }
+        if (-not (Test-Path dist)) { Write-Error "No existe carpeta dist"; exit 1 }
+        Write-Host "Desplegando..."
+        swa deploy --app-location . --output-location dist --deployment-token $env:AZURE_STATIC_WEB_APPS_DEPLOYMENT_TOKEN --env production
+      displayName: 'Deploy to Azure Static Web App (swa deploy)'
+      condition: and(ne(variables['Build.Reason'], 'PullRequest'), in(variables['Build.SourceBranch'], 'refs/heads/main','refs/heads/master'))
+      env:
+        AZURE_STATIC_WEB_APPS_DEPLOYMENT_TOKEN: $(AZURE_STATIC_WEB_APPS_API_TOKEN_GREEN_FOREST_0A540D50F)
+        AZURE_FALLBACK_SWA_TOKEN: $(AZURE_STATIC_WEB_APPS_DEPLOYMENT_TOKEN)
